@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Supply Chain Route Visualization</title>
+
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Leaflet via cdnjs (more reliable than unpkg across CSP environments) -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+
+  <style>
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 20px;
+      background: linear-gradient(to bottom right, #d1fae5, #a8e6cf, #e6d7b2);
+    }
+    .glass {
+      background: rgba(255, 255, 255, 0.75);
+      backdrop-filter: blur(15px);
+      -webkit-backdrop-filter: blur(15px);
+      border-radius: 15px;
+      padding: 30px;
+      box-shadow: 0 5px 15px rgba(0, 0, 0, 0.1);
+      width: 820px;
+      max-width: 100%;
+    }
+
+    .theme-text { color: #047857; }
+    .theme-bg  { background-color: #10b981; }
+    .theme-bg:hover { background-color: #059669; }
+    h2.theme-title { color: #065f46; }
+
+    .mode-btn {
+      padding: 8px 18px;
+      border: 2px solid #d1d5db;
+      background: white;
+      color: #6b7280;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .mode-btn:first-child { border-radius: 8px 0 0 8px; }
+    .mode-btn:last-child  { border-radius: 0 8px 8px 0; border-left-width: 1px; }
+    .mode-btn.active { background: #10b981; border-color: #10b981; color: white; }
+
+    #routeMap {
+      height: 420px;
+      border-radius: 12px;
+      border: 2px solid #a7f3d0;
+      box-shadow: 0 2px 8px rgba(16, 185, 129, 0.15);
+    }
+
+    .stop-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      background: white;
+      border: 1px solid #e5e7eb;
+      border-radius: 10px;
+      margin-bottom: 6px;
+      transition: all 0.15s;
+    }
+    .stop-card:hover { border-color: #10b981; transform: translateX(2px); }
+
+    .stop-marker {
+      flex-shrink: 0;
+      width: 32px; height: 32px;
+      border-radius: 50%;
+      background: #10b981;
+      color: white;
+      font-weight: 700;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 14px;
+      box-shadow: 0 2px 4px rgba(16, 185, 129, 0.3);
+    }
+    .stop-marker.start { background: #059669; border-radius: 6px; font-size: 11px; }
+    .stop-marker.end   { background: #6b7280; border-radius: 6px; font-size: 11px; }
+
+    .summary-chip {
+      display: inline-block;
+      padding: 6px 14px;
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #065f46;
+    }
+    .savings-chip {
+      background: #d1fae5;
+      border-color: #6ee7b7;
+    }
+
+    .numbered-marker {
+      background: transparent !important;
+      border: none !important;
+    }
+    .numbered-marker-inner {
+      background: #10b981;
+      color: white;
+      border-radius: 50%;
+      width: 34px; height: 34px;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: bold;
+      font-size: 15px;
+      border: 3px solid white;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.4);
+    }
+    .numbered-marker-inner.start {
+      background: #059669;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+
+    .loading-overlay {
+      position: absolute; inset: 0;
+      background: rgba(255,255,255,0.85);
+      display: flex; align-items: center; justify-content: center;
+      border-radius: 12px;
+      z-index: 1000;
+      font-weight: 600;
+      color: #047857;
+    }
+
+    .fallback-note {
+      color: #92400e;
+      background: #fef3c7;
+      border: 1px solid #fde68a;
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+
+    .load-error {
+      background: #fee2e2;
+      border: 1px solid #fca5a5;
+      color: #991b1b;
+      padding: 16px;
+      border-radius: 8px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="glass">
+    <div class="mb-4">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <h2 class="theme-title text-2xl font-bold">Route Visualization</h2>
+          <p class="text-sm text-gray-700 mt-1">
+            Thursday NE Portland Route &mdash; Cascade Logistics LLC &mdash; 5 vendor stops
+          </p>
+        </div>
+        <div id="modeIndicator" class="summary-chip">Manual</div>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-3 flex-wrap mb-4 pb-4 border-b border-gray-200">
+      <div class="flex">
+        <button class="mode-btn active" id="manualBtn" onclick="setMode('manual')">Manual Order</button>
+        <button class="mode-btn" id="optimizedBtn" onclick="setMode('optimized')">Optimized</button>
+      </div>
+
+      <div id="priorityWrap" class="hidden flex items-center gap-2">
+        <span class="text-sm text-gray-700">Optimize for:</span>
+        <select id="priority" class="p-1.5 border rounded bg-white" onchange="refreshRoute()">
+          <option value="time">Time efficiency</option>
+          <option value="fridge-count">Crops needing refrigeration (count)</option>
+          <option value="fridge-volume">Crops needing refrigeration (volume)</option>
+        </select>
+      </div>
+
+      <button onclick="shuffleStops()" class="ml-auto text-sm text-gray-600 hover:text-gray-900 underline">Shuffle manual order</button>
+      <button onclick="resetStops()" class="text-sm text-gray-600 hover:text-gray-900 underline">Reset</button>
+    </div>
+
+    <div class="relative">
+      <div id="routeMap"></div>
+      <div id="mapLoading" class="loading-overlay hidden">Computing route&hellip;</div>
+    </div>
+
+    <div class="flex items-center flex-wrap gap-2 mt-4">
+      <span id="stopsChip"   class="summary-chip">5 stops</span>
+      <span id="distChip"    class="summary-chip">&mdash; km</span>
+      <span id="timeChip"    class="summary-chip">&mdash; min</span>
+      <span id="fridgeChip"  class="summary-chip">&mdash; refrigerated items</span>
+      <span id="savingsChip" class="summary-chip savings-chip hidden"></span>
+    </div>
+
+    <div class="mt-5">
+      <h3 class="text-sm font-bold text-gray-800 uppercase tracking-wide mb-2">Route Stops</h3>
+      <div id="stopList"></div>
+    </div>
+
+    <p id="routingNote" class="text-xs text-gray-500 italic mt-3">Road routing via OSRM (OpenStreetMap).</p>
+  </div>
+
+  <script>
+    // Sample data — Portland, OR area (PMDS project region).
+    // In production: HQ from Route Creation form's aggregator departure location,
+    // vendor coords stored at registration.
+    const HQ = { id: 'HQ', name: 'Cascade Logistics HQ (Start)', lat: 45.5152, lng: -122.6784, isStart: true };
+
+    const VENDORS = [
+      { id: 'V-1001', name: 'Green Acres Farm',    lat: 45.5594, lng: -122.6438, fridgeItems: 2, plannedPickup: '09:00' },
+      { id: 'V-1002', name: 'Sunrise Produce',     lat: 45.5125, lng: -122.6228, fridgeItems: 0, plannedPickup: '09:30' },
+      { id: 'V-1003', name: 'Heritage Growers',    lat: 45.5484, lng: -122.6759, fridgeItems: 3, plannedPickup: '10:00' },
+      { id: 'V-1004', name: 'Blossom Valley Farm', lat: 45.5301, lng: -122.6958, fridgeItems: 1, plannedPickup: '10:30' },
+      { id: 'V-1005', name: 'Riverside Gardens',   lat: 45.4735, lng: -122.6508, fridgeItems: 0, plannedPickup: '11:00' }
+    ];
+
+    let stops = [...VENDORS];
+    let currentMode = 'manual';
+    let map, routeLayer;
+    let markerLayers = [];
+    let manualBaseline = null;
+
+    // Leaflet init — only runs once L is confirmed available
+    function initMap() {
+      map = L.map('routeMap').setView([HQ.lat, HQ.lng], 12);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+        maxZoom: 19
+      }).addTo(map);
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      document.getElementById('manualBtn').classList.toggle('active',    mode === 'manual');
+      document.getElementById('optimizedBtn').classList.toggle('active', mode === 'optimized');
+      document.getElementById('priorityWrap').classList.toggle('hidden', mode !== 'optimized');
+      document.getElementById('modeIndicator').textContent = mode === 'optimized' ? 'Optimized' : 'Manual';
+      refreshRoute();
+    }
+
+    function shuffleStops() {
+      stops = [...VENDORS].sort(() => Math.random() - 0.5);
+      manualBaseline = null;
+      refreshRoute();
+    }
+
+    function resetStops() {
+      stops = [...VENDORS];
+      manualBaseline = null;
+      setMode('manual');
+    }
+
+    // Try OSRM first; fall back to straight-line approximation if it's unreachable.
+    async function refreshRoute() {
+      showLoading(true);
+      const sequence = [HQ, ...stops, HQ];
+
+      let result;
+      try {
+        result = currentMode === 'optimized'
+          ? await osrmOptimize(sequence)
+          : await osrmRoute(sequence);
+        document.getElementById('routingNote').textContent = 'Road routing via OSRM (OpenStreetMap).';
+        document.getElementById('routingNote').className = 'text-xs text-gray-500 italic mt-3';
+      } catch (err) {
+        console.warn('OSRM unreachable, using fallback:', err);
+        result = fallbackRoute(sequence, currentMode === 'optimized');
+        const note = document.getElementById('routingNote');
+        note.textContent = 'OSRM unavailable — showing straight-line approximation with average-speed time estimates.';
+        note.className = 'fallback-note mt-3 inline-block';
+      }
+
+      drawRoute(result);
+      renderStopList(result);
+      updateSummary(result);
+      showLoading(false);
+    }
+
+    async function osrmRoute(sequence) {
+      const coords = sequence.map(s => `${s.lng},${s.lat}`).join(';');
+      const url = `https://router.project-osrm.org/route/v1/driving/${coords}?geometries=geojson&overview=full&annotations=duration`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('OSRM /route ' + res.status);
+      const data = await res.json();
+      const route = data.routes[0];
+      return {
+        orderedStops: sequence,
+        polyline: route.geometry.coordinates.map(c => [c[1], c[0]]),
+        distance: route.distance,
+        duration: route.duration,
+        legDurations: route.legs.map(l => l.duration)
+      };
+    }
+
+    async function osrmOptimize(sequence) {
+      const vendorsOnly = sequence.slice(0, -1);
+      const coords = vendorsOnly.map(s => `${s.lng},${s.lat}`).join(';');
+      const url = `https://router.project-osrm.org/trip/v1/driving/${coords}?source=first&roundtrip=true&geometries=geojson&overview=full`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('OSRM /trip ' + res.status);
+      const data = await res.json();
+      const trip = data.trips[0];
+
+      const orderedIdx = data.waypoints
+        .map((w, originalIdx) => ({ originalIdx, visitIdx: w.waypoint_index }))
+        .sort((a, b) => a.visitIdx - b.visitIdx)
+        .map(o => vendorsOnly[o.originalIdx]);
+
+      stops = orderedIdx.slice(1);
+
+      return {
+        orderedStops: [...orderedIdx, HQ],
+        polyline: trip.geometry.coordinates.map(c => [c[1], c[0]]),
+        distance: trip.distance,
+        duration: trip.duration,
+        legDurations: trip.legs.map(l => l.duration)
+      };
+    }
+
+    function fallbackRoute(sequence, optimize) {
+      let ordered = [...sequence];
+      if (optimize) {
+        const remaining = sequence.slice(1, -1);
+        const route = [sequence[0]];
+        let cur = sequence[0];
+        while (remaining.length) {
+          remaining.sort((a, b) => haversine(cur, a) - haversine(cur, b));
+          route.push(remaining.shift());
+          cur = route[route.length - 1];
+        }
+        route.push(sequence[0]);
+        ordered = route;
+        stops = ordered.slice(1, -1);
+      }
+      const polyline = ordered.map(s => [s.lat, s.lng]);
+      let distance = 0;
+      const legDurations = [];
+      for (let i = 1; i < ordered.length; i++) {
+        const d = haversine(ordered[i - 1], ordered[i]);
+        distance += d;
+        legDurations.push((d / 30000) * 3600);
+      }
+      return {
+        orderedStops: ordered,
+        polyline,
+        distance,
+        duration: legDurations.reduce((a, b) => a + b, 0),
+        legDurations
+      };
+    }
+
+    function haversine(a, b) {
+      const R = 6371000;
+      const p1 = a.lat * Math.PI / 180, p2 = b.lat * Math.PI / 180;
+      const dp = (b.lat - a.lat) * Math.PI / 180;
+      const dl = (b.lng - a.lng) * Math.PI / 180;
+      const x = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+      return 2 * R * Math.asin(Math.sqrt(x));
+    }
+
+    function drawRoute({ orderedStops, polyline }) {
+      if (routeLayer) map.removeLayer(routeLayer);
+      markerLayers.forEach(m => map.removeLayer(m));
+      markerLayers = [];
+
+      routeLayer = L.polyline(polyline, {
+        color: '#10b981', weight: 5, opacity: 0.85, lineCap: 'round', lineJoin: 'round'
+      }).addTo(map);
+
+      orderedStops.slice(0, -1).forEach((stop, i) => {
+        const isStart = stop.isStart;
+        const label = isStart ? 'HQ' : String(i);
+        const html = `<div class="numbered-marker-inner ${isStart ? 'start' : ''}">${label}</div>`;
+        const icon = L.divIcon({ html, className: 'numbered-marker', iconSize: [34, 34], iconAnchor: [17, 17] });
+        const m = L.marker([stop.lat, stop.lng], { icon })
+          .bindPopup(`<b>${isStart ? 'Start' : 'Stop ' + i}</b><br>${stop.name}`)
+          .addTo(map);
+        markerLayers.push(m);
+      });
+
+      map.fitBounds(routeLayer.getBounds(), { padding: [40, 40] });
+    }
+
+    function renderStopList({ orderedStops, legDurations }) {
+      const list = document.getElementById('stopList');
+      const startTime = '09:00';
+      const [sh, sm] = startTime.split(':').map(Number);
+      let cumSec = 0;
+      let html = '';
+
+      orderedStops.forEach((stop, i) => {
+        const isLastReturn = i === orderedStops.length - 1 && stop.isStart;
+        if (i > 0) cumSec += legDurations[i - 1];
+        const arrivalMin = sh * 60 + sm + Math.round(cumSec / 60);
+        const ah = String(Math.floor(arrivalMin / 60) % 24).padStart(2, '0');
+        const am = String(arrivalMin % 60).padStart(2, '0');
+        const arrivalStr = `${ah}:${am}`;
+        const driveMin = i > 0 ? Math.round(legDurations[i - 1] / 60) : 0;
+
+        const markerLabel = (i === 0) ? 'HQ' : (isLastReturn ? 'End' : String(i));
+        const markerClass = i === 0 ? 'start' : (isLastReturn ? 'end' : '');
+        const label = isLastReturn ? 'Return to HQ' : stop.name;
+
+        const fridgeText = !stop.isStart && stop.fridgeItems > 0
+          ? ` &middot; ${stop.fridgeItems} refrigerated item${stop.fridgeItems !== 1 ? 's' : ''}`
+          : '';
+
+        const driveInfo = i > 0
+          ? `${driveMin} min drive from previous`
+          : 'Route starts here';
+
+        html += `
+          <div class="stop-card">
+            <div class="stop-marker ${markerClass}">${markerLabel}</div>
+            <div class="flex-1 min-w-0">
+              <div class="font-semibold text-gray-800 text-sm truncate">${label}${fridgeText}</div>
+              <div class="text-xs text-gray-600 mt-0.5">
+                ${isLastReturn ? 'Arrive back' : 'Arrive'} <b>${arrivalStr}</b> &middot; ${driveInfo}
+              </div>
+            </div>
+          </div>
+        `;
+      });
+      list.innerHTML = html;
+    }
+
+    function updateSummary({ orderedStops, distance, duration }) {
+      const vendorCount = orderedStops.filter(s => !s.isStart).length;
+      const km = (distance / 1000).toFixed(1);
+      const min = Math.round(duration / 60);
+      const fridge = orderedStops.reduce((n, s) => n + (s.fridgeItems || 0), 0);
+
+      document.getElementById('stopsChip').textContent  = `${vendorCount} stops`;
+      document.getElementById('distChip').textContent   = `${km} km`;
+      document.getElementById('timeChip').textContent   = `~${min} min driving`;
+      document.getElementById('fridgeChip').textContent = `${fridge} refrigerated items`;
+
+      if (currentMode === 'manual') {
+        manualBaseline = { distance, duration };
+        document.getElementById('savingsChip').classList.add('hidden');
+      } else if (manualBaseline) {
+        const savedKm  = ((manualBaseline.distance - distance) / 1000).toFixed(1);
+        const savedMin = Math.round((manualBaseline.duration - duration) / 60);
+        const chip = document.getElementById('savingsChip');
+        if (Number(savedKm) > 0 || savedMin > 0) {
+          chip.textContent = `Saved ${savedKm} km / ${savedMin} min vs manual order`;
+          chip.classList.remove('hidden');
+        } else {
+          chip.classList.add('hidden');
+        }
+      }
+    }
+
+    function showLoading(on) {
+      document.getElementById('mapLoading').classList.toggle('hidden', !on);
+    }
+
+    // Boot — wait for window load so Leaflet's script tag has definitely run.
+    // If L is still undefined after that, CDN is blocked; show a helpful message.
+    window.addEventListener('load', () => {
+      if (typeof L === 'undefined') {
+        document.getElementById('routeMap').innerHTML =
+          '<div class="load-error">' +
+          '<b>Map library did not load.</b><br>' +
+          'Leaflet could not be fetched from the CDN. This usually means no internet connection, a firewall block, or the CDN is temporarily unreachable. ' +
+          'Refresh the page once connectivity is restored.' +
+          '</div>';
+        return;
+      }
+      initMap();
+      refreshRoute();
+    });
+  </script>
+</body>
+</html>
